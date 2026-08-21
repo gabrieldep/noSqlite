@@ -1,6 +1,7 @@
 #ifndef NOSQLITE_LRU_NODE_H
 #define NOSQLITE_LRU_NODE_H
 #include <stddef.h>
+#include <stdbool.h>
 
 typedef struct LRUNode {
     size_t prev;
