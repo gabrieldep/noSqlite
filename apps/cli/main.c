@@ -1,63 +1,70 @@
-#include <assert.h>
+#define _POSIX_C_SOURCE 200809L
+
 #include <stdio.h>
 #include <string.h>
-#include <stdlib.h>
 
-#include "core/memory/buffer_pool/buffer_pool.h"
-#include "core/storage/page_manager.h"
-#include "errors/storage_error.h"
+#ifdef _WIN32
+#include <io.h>
+#define IS_TTY(f) _isatty(_fileno(f))
+#else
+#include <unistd.h>
+#define IS_TTY(f) isatty(fileno(f))
+#endif
 
-int main(void) {
-    const char *db_file = "test_engine.db";
-    remove(db_file); // Ensure clean state
+#include "cli.h"
 
-    // 1. Initialize Storage and Buffer Pool (Capacity: 2 Frames)
-    PageManager *pm = page_manager_create(db_file);
-    assert(pm != NULL);
+#define NOSQLITE_CLI_VERSION "0.1.0"
 
-    BufferPool *pool = buffer_pool_create(2, pm);
-    assert(pool != NULL);
+static void usage(FILE *out) {
+    fputs("usage: nosqlite [--version | --help] [database-file]\n"
+          "Starts an interactive shell. Type 'help' inside for the commands.\n",
+          out);
+}
 
-    int err = 0;
-    uint32_t page_id;
+int main(int argc, char **argv) {
+    if (argc > 2) {
+        usage(stderr);
+        return 2;
+    }
+    if (argc == 2) {
+        if (strcmp(argv[1], "--version") == 0) {
+            printf("nosqlite %s\n", NOSQLITE_CLI_VERSION);
+            return 0;
+        }
+        if (strcmp(argv[1], "--help") == 0 || strcmp(argv[1], "-h") == 0) {
+            usage(stdout);
+            return 0;
+        }
+    }
 
-    // 2. Create Page 0 in RAM, write custom data, and mark dirty
-    page_id = 0;
-    Page *p0 = buffer_pool_new_page(pool, &page_id, &err);
-    assert(p0 != NULL);
-    assert(err == NOSQLITE_OK);
-    snprintf((char *)p0->bytes, NOSQLITE_PAGE_SIZE, "Data on Page 0");
-    assert(buffer_pool_unpin(pool, 0, 1) == NOSQLITE_OK);
+    Cli cli;
+    cli_init(&cli);
 
-    // 3. Create Page 1 in RAM, write custom data, and mark dirty
-    page_id = 1;
-    Page *p1 = buffer_pool_new_page(pool, &page_id, &err);
-    assert(p1 != NULL);
-    assert(err == NOSQLITE_OK);
-    snprintf((char *)p1->bytes, NOSQLITE_PAGE_SIZE, "Data on Page 1");
-    assert(buffer_pool_unpin(pool, 1, 1) == NOSQLITE_OK);
+    if (argc == 2) {
+        Database *db = NULL;
+        int rc = db_open(argv[1], &db);
+        if (rc != 0) {
+            fprintf(stderr, "error: cannot open '%s' (code %d)\n", argv[1], rc);
+            return 1;
+        }
+        cli.db = db;
+    }
 
-    // 4. Trigger Eviction: Create Page 2 (Pool is full, P0 should be evicted to disk)
-    page_id = 2;
-    Page *p2 = buffer_pool_new_page(pool, &page_id, &err);
-    assert(p2 != NULL);
-    assert(err == NOSQLITE_OK);
-    snprintf((char *)p2->bytes, NOSQLITE_PAGE_SIZE, "Data on Page 2");
-    assert(buffer_pool_unpin(pool, 2, 1) == NOSQLITE_OK);
+    int interactive = IS_TTY(stdin);
+    char line[4096];
+    for (;;) {
+        if (interactive) {
+            fputs("nosqlite> ", stdout);
+            fflush(stdout);
+        }
+        if (fgets(line, sizeof(line), stdin) == NULL) {
+            break;
+        }
+        if (cli_execute(&cli, line, stdout, stderr) == CLI_QUIT) {
+            break;
+        }
+    }
 
-    // 5. Read Back Evicted Page: Fetch Page 0 from disk into RAM
-    Page *p0_reloaded = buffer_pool_fetch(pool, 0, &err);
-    assert(p0_reloaded != NULL);
-    assert(err == NOSQLITE_OK);
-    assert(strcmp((char *)p0_reloaded->bytes, "Data on Page 0") == 0);
-    assert(buffer_pool_unpin(pool, 0, 0) == NOSQLITE_OK);
-
-    // 6. Cleanup
-    buffer_pool_destroy(pool);
-    page_manager_destroy(pm);
-    remove(db_file);
-
-    printf("All Buffer Pool integration tests passed successfully!\n");
-
+    cli_close(&cli);
     return 0;
 }

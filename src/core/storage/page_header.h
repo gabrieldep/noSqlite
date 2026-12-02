@@ -3,6 +3,13 @@
 
 #include <stdint.h>
 
+typedef enum PageType {
+    PAGE_TYPE_FREE = 0,    /* deallocated page, linked in the free list */
+    PAGE_TYPE_FILE_HEADER, /* page 0 only */
+    PAGE_TYPE_CATALOG,     /* collection catalog (slotted) */
+    PAGE_TYPE_DATA         /* collection documents (slotted) */
+} PageType;
+
 #pragma pack(push, 1)
 
 typedef struct PageHeader {

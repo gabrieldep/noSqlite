@@ -1,6 +1,3 @@
----
-
-```markdown
 # noSqlite Architecture & Master Plan
 
 This document establishes the end-to-end architectural design, low-level specifications, and incremental execution plan for **noSqlite**—an embedded, document-based, serverless NoSQL storage engine built entirely in **pure C**.
@@ -141,13 +138,3 @@ We will build from the bottom up, utilizing mocks for higher layers to isolate t
 * [ ] **Sprint 5: Document Serialization & High-Level API**
 * Write the binary encoder/decoder parser for NoSQL document variants.
 * Construct the finalized `Collection` public CRUD facade.
-
-
-
-```
-
----
-
-Agora que temos o plano macro todo mapeado em inglês, vamos iniciar a **Sprint 1**. Qual das duas estruturas internas do seu pool você quer que a gente comece a planejar conceitualmente: a estrutura da **Tabela Hash (`page_table`)** ou o encadeamento estático da **Lista LRU (`lru_list`)**?
-
-```

@@ -159,8 +159,11 @@ Page *buffer_pool_fetch(BufferPool *pool, uint32_t page_id, int *err) {
 
     // 1. Check if page is already cached in RAM (Cache Hit)
     if (page_table_lookup(pool->page_table_buckets, pool->pool_size, page_id, &frame_id)) {
+        /* Only frames with pin_count == 0 are in the LRU list. */
+        if (pool->frame_metadata[frame_id].pin_count == 0) {
+            lru_pin(&pool->lru_list, frame_id);
+        }
         pool->frame_metadata[frame_id].pin_count++;
-        lru_pin(&pool->lru_list, frame_id);
 
         if (err != NULL) *err = NOSQLITE_OK;
         return &pool->page_pool[frame_id];

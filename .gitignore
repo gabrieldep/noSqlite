@@ -36,3 +36,8 @@ out/
 *.exp
 *.gch
 *.pch
+/apps/cli/main
+
+# Database files created by tests and the CLI
+*.db
+*.nosqlite

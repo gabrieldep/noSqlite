@@ -1,95 +1,66 @@
-CC      ?= gcc
-CFLAGS  ?= -std=c11 -Wall -Wextra -Wpedantic -I src
-LDFLAGS ?=
+CC       ?= gcc
+CFLAGS   ?= -std=c11 -Wall -Wextra -Wpedantic
+CPPFLAGS += -I src -I apps/cli -MMD -MP
+LDFLAGS  ?=
 
-BIN     := nosqlite
-BUILD   := build
+BIN   := nosqlite
+BUILD := build
 
-SRCS := \
-	apps/cli/main.c \
-	src/core/storage/page_manager.c \
-	src/core/memory/page_table/page_table.c \
-	src/core/memory/lru_node/lru_node.c \
-	src/core/memory/buffer_pool/buffer_pool.c
+# Engine sources (everything under src/) are built into a static library.
+CORE_SRCS := $(shell find src -name '*.c')
+CORE_OBJS := $(CORE_SRCS:%.c=$(BUILD)/%.o)
+LIB       := $(BUILD)/libnosqlite.a
 
-OBJS := $(SRCS:%.c=$(BUILD)/%.o)
+# The CLI is split so its command logic can be tested without main().
+CLI_OBJ  := $(BUILD)/apps/cli/cli.o
+MAIN_OBJ := $(BUILD)/apps/cli/main.o
 
-# Page Table Test Sources
-PAGE_TABLE_TEST_SRCS := \
-	tests/memory/page_table/page_table_test.c \
-	src/core/memory/page_table/page_table.c
-
-# LRU Node Test Sources
-LRU_NODE_TEST_SRCS := \
-	tests/memory/lru_node/lru_node_test.c \
-	src/core/memory/lru_node/lru_node.c
-
-# Page Manager Test Sources
-PAGE_MANAGER_TEST_SRCS := \
-	tests/core/storage/page_manager_test.c \
-	src/core/storage/page_manager.c
-
-# Buffer Pool Test Sources
-BUFFER_POOL_TEST_SRCS := \
-	tests/memory/buffer_pool/buffer_pool_test.c \
-	src/core/memory/buffer_pool/buffer_pool.c \
-	src/core/memory/lru_node/lru_node.c \
-	src/core/memory/page_table/page_table.c \
-	src/core/storage/page_manager.c
-
-TEST_BINS := \
-	$(BUILD)/page_table_test \
-	$(BUILD)/lru_node_test \
-	$(BUILD)/page_manager_test \
-	$(BUILD)/buffer_pool_test
+# Every tests/**/*_test.c becomes build/tests/**/<name>_test (Criterion).
+TEST_SRCS := $(shell find tests -name '*_test.c')
+TEST_BINS := $(TEST_SRCS:%.c=$(BUILD)/%)
 
 PKG_CONFIG_PATH ?= /usr/local/lib/pkgconfig
 export PKG_CONFIG_PATH
-
 CRITERION_CFLAGS := $(shell pkg-config --cflags criterion 2>/dev/null)
 CRITERION_LIBS   := $(shell pkg-config --libs criterion 2>/dev/null)
 
-.PHONY: all clean run test test-debug test-buffer-pool
+.PHONY: all clean run test test-debug help
 
 all: $(BUILD)/$(BIN)
+
+help:
+	@echo "make            build ./build/$(BIN)"
+	@echo "make run        build and start the shell"
+	@echo "make test       build and run all Criterion tests (needs libcriterion)"
+	@echo "make test-debug same as test, with -g -O0"
+	@echo "make clean      remove ./build"
 
 run: all
 	./$(BUILD)/$(BIN)
 
+# Tests share scratch files in the working directory, so run them serially.
 test: $(TEST_BINS)
-	./$(BUILD)/page_table_test --verbose
-	./$(BUILD)/lru_node_test --verbose
-	./$(BUILD)/page_manager_test --verbose
-	./$(BUILD)/buffer_pool_test --verbose
+	@set -e; for t in $(TEST_BINS); do echo "== $$t"; ./$$t --jobs 1 --verbose; done
 
 test-debug: CFLAGS += -g -O0
 test-debug: test
 
-$(BUILD)/$(BIN): $(OBJS) | $(BUILD)
+$(BUILD)/$(BIN): $(MAIN_OBJ) $(CLI_OBJ) $(LIB)
 	$(CC) $(LDFLAGS) -o $@ $^
 
-$(BUILD)/page_table_test: $(PAGE_TABLE_TEST_SRCS) | $(BUILD)
+$(LIB): $(CORE_OBJS)
 	@mkdir -p $(dir $@)
-	$(CC) $(CFLAGS) $(CRITERION_CFLAGS) -o $@ $^ $(CRITERION_LIBS)
+	ar rcs $@ $^
 
-$(BUILD)/lru_node_test: $(LRU_NODE_TEST_SRCS) | $(BUILD)
+$(BUILD)/tests/%: tests/%.c $(CLI_OBJ) $(LIB)
 	@mkdir -p $(dir $@)
-	$(CC) $(CFLAGS) $(CRITERION_CFLAGS) -o $@ $^ $(CRITERION_LIBS)
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(CRITERION_CFLAGS) -o $@ $< $(CLI_OBJ) $(LIB) $(CRITERION_LIBS) $(LDFLAGS)
 
-$(BUILD)/page_manager_test: $(PAGE_MANAGER_TEST_SRCS) | $(BUILD)
+$(BUILD)/%.o: %.c
 	@mkdir -p $(dir $@)
-	$(CC) $(CFLAGS) $(CRITERION_CFLAGS) -o $@ $^ $(CRITERION_LIBS)
-
-$(BUILD)/buffer_pool_test: $(BUFFER_POOL_TEST_SRCS) | $(BUILD)
-	@mkdir -p $(dir $@)
-	$(CC) $(CFLAGS) $(CRITERION_CFLAGS) -o $@ $^ $(CRITERION_LIBS)
-
-$(BUILD)/%.o: %.c | $(BUILD)
-	@mkdir -p $(dir $@)
-	$(CC) $(CFLAGS) -c -o $@ $<
-
-$(BUILD):
-	mkdir -p $(BUILD)
+	$(CC) $(CPPFLAGS) $(CFLAGS) -c -o $@ $<
 
 clean:
 	rm -rf $(BUILD)
+
+-include $(CORE_OBJS:.o=.d) $(CLI_OBJ:.o=.d) $(MAIN_OBJ:.o=.d)
