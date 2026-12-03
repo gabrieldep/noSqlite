@@ -1,7 +1,7 @@
 #include <criterion/criterion.h>
 #include <string.h>
 
-#include "core/document/uuid.h"
+#include "bson/uuid.h"
 #include "errors/storage_error.h"
 
 Test(uuid, generate_sets_version_4_and_rfc_variant)

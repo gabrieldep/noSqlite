@@ -1,41 +1,17 @@
-#define _CRT_RAND_S /* rand_s on Windows; must precede <stdlib.h> */
-
 #include "uuid.h"
 
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
-#include "../../errors/storage_error.h"
-
-static int fill_random(uint8_t *buf, size_t len) {
-#ifdef _WIN32
-    for (size_t i = 0; i < len;) {
-        unsigned int r;
-        if (rand_s(&r) != 0) {
-            return NOSQLITE_ERR_PERMISSION_DENIED;
-        }
-        for (int b = 0; b < 4 && i < len; b++, i++) {
-            buf[i] = (uint8_t)(r >> (8 * b));
-        }
-    }
-    return NOSQLITE_OK;
-#else
-    FILE *f = fopen("/dev/urandom", "rb");
-    if (f == NULL) {
-        return NOSQLITE_ERR_PERMISSION_DENIED;
-    }
-    size_t n = fread(buf, 1, len, f);
-    fclose(f);
-    return n == len ? NOSQLITE_OK : NOSQLITE_ERR_DISK_READ_FAILURE;
-#endif
-}
+#include "../errors/storage_error.h"
+#include "../platform/platform.h"
 
 int uuid_generate(Uuid *out) {
     if (out == NULL) {
         return NOSQLITE_ERR_INVALID_ARGUMENT;
     }
-    int rc = fill_random(out->bytes, UUID_SIZE);
+    int rc = plat_random_bytes(out->bytes, UUID_SIZE);
     if (rc != NOSQLITE_OK) {
         return rc;
     }

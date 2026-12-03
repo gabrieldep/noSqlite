@@ -3,14 +3,17 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "../../bson/bson.h"
 #include "../../errors/storage_error.h"
 
 #define INITIAL_BUCKETS 64
 
 typedef struct Entry {
-    Uuid id;
-    RecordLocation loc;
     struct Entry *next;
+    uint64_t hash;
+    RecordLocation loc;
+    uint32_t key_len;
+    uint8_t key[]; /* canonical key bytes */
 } Entry;
 
 struct PrimaryIndex {
@@ -18,15 +21,6 @@ struct PrimaryIndex {
     size_t bucket_count;
     size_t count;
 };
-
-static size_t hash_uuid(const Uuid *id) {
-    uint64_t h = 1469598103934665603ULL; /* FNV-1a */
-    for (int i = 0; i < UUID_SIZE; i++) {
-        h ^= id->bytes[i];
-        h *= 1099511628211ULL;
-    }
-    return (size_t)h;
-}
 
 PrimaryIndex *primary_index_create(void) {
     PrimaryIndex *idx = calloc(1, sizeof(PrimaryIndex));
@@ -77,7 +71,7 @@ static int grow(PrimaryIndex *idx) {
         Entry *e = idx->buckets[i];
         while (e != NULL) {
             Entry *next = e->next;
-            size_t b = hash_uuid(&e->id) % new_count;
+            size_t b = (size_t)(e->hash % new_count);
             e->next = buckets[b];
             buckets[b] = e;
             e = next;
@@ -89,71 +83,76 @@ static int grow(PrimaryIndex *idx) {
     return NOSQLITE_OK;
 }
 
-int primary_index_put(PrimaryIndex *idx, const Uuid *id, RecordLocation loc) {
-    if (idx == NULL || id == NULL) {
+static Entry **find_link(const PrimaryIndex *idx, const uint8_t *key, size_t key_len, uint64_t hash) {
+    Entry **link = &idx->buckets[hash % idx->bucket_count];
+    while (*link != NULL) {
+        Entry *e = *link;
+        if (e->hash == hash && e->key_len == key_len && memcmp(e->key, key, key_len) == 0) {
+            return link;
+        }
+        link = &e->next;
+    }
+    return link;
+}
+
+int primary_index_put(PrimaryIndex *idx, const uint8_t *key, size_t key_len, RecordLocation loc) {
+    if (idx == NULL || key == NULL || key_len == 0 || key_len > UINT32_MAX) {
         return NOSQLITE_ERR_INVALID_ARGUMENT;
     }
-    size_t b = hash_uuid(id) % idx->bucket_count;
-    for (Entry *e = idx->buckets[b]; e != NULL; e = e->next) {
-        if (uuid_equals(&e->id, id)) {
-            e->loc = loc;
-            return NOSQLITE_OK;
-        }
+    uint64_t hash = bson_hash(key, key_len);
+    Entry **link = find_link(idx, key, key_len, hash);
+    if (*link != NULL) {
+        (*link)->loc = loc;
+        return NOSQLITE_OK;
     }
-
     if ((idx->count + 1) * 4 > idx->bucket_count * 3) {
         int rc = grow(idx);
         if (rc != NOSQLITE_OK) {
             return rc;
         }
-        b = hash_uuid(id) % idx->bucket_count;
     }
-
-    Entry *e = malloc(sizeof(Entry));
+    Entry *e = malloc(sizeof(Entry) + key_len);
     if (e == NULL) {
         return NOSQLITE_ERR_OUT_OF_MEMORY;
     }
-    e->id = *id;
+    e->hash = hash;
     e->loc = loc;
+    e->key_len = (uint32_t)key_len;
+    memcpy(e->key, key, key_len);
+    size_t b = (size_t)(hash % idx->bucket_count);
     e->next = idx->buckets[b];
     idx->buckets[b] = e;
     idx->count++;
     return NOSQLITE_OK;
 }
 
-int primary_index_get(const PrimaryIndex *idx, const Uuid *id, RecordLocation *out) {
-    if (idx == NULL || id == NULL) {
+int primary_index_get(const PrimaryIndex *idx, const uint8_t *key, size_t key_len, RecordLocation *out) {
+    if (idx == NULL || key == NULL) {
         return NOSQLITE_ERR_INVALID_ARGUMENT;
     }
-    size_t b = hash_uuid(id) % idx->bucket_count;
-    for (const Entry *e = idx->buckets[b]; e != NULL; e = e->next) {
-        if (uuid_equals(&e->id, id)) {
-            if (out != NULL) {
-                *out = e->loc;
-            }
-            return NOSQLITE_OK;
-        }
+    Entry **link = find_link(idx, key, key_len, bson_hash(key, key_len));
+    if (*link == NULL) {
+        return NOSQLITE_ERR_NOT_FOUND;
     }
-    return NOSQLITE_ERR_NOT_FOUND;
+    if (out != NULL) {
+        *out = (*link)->loc;
+    }
+    return NOSQLITE_OK;
 }
 
-int primary_index_remove(PrimaryIndex *idx, const Uuid *id) {
-    if (idx == NULL || id == NULL) {
+int primary_index_remove(PrimaryIndex *idx, const uint8_t *key, size_t key_len) {
+    if (idx == NULL || key == NULL) {
         return NOSQLITE_ERR_INVALID_ARGUMENT;
     }
-    size_t b = hash_uuid(id) % idx->bucket_count;
-    Entry **link = &idx->buckets[b];
-    while (*link != NULL) {
-        Entry *e = *link;
-        if (uuid_equals(&e->id, id)) {
-            *link = e->next;
-            free(e);
-            idx->count--;
-            return NOSQLITE_OK;
-        }
-        link = &e->next;
+    Entry **link = find_link(idx, key, key_len, bson_hash(key, key_len));
+    if (*link == NULL) {
+        return NOSQLITE_ERR_NOT_FOUND;
     }
-    return NOSQLITE_ERR_NOT_FOUND;
+    Entry *e = *link;
+    *link = e->next;
+    free(e);
+    idx->count--;
+    return NOSQLITE_OK;
 }
 
 size_t primary_index_count(const PrimaryIndex *idx) {

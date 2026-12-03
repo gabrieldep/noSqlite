@@ -39,6 +39,11 @@ int sp_get(const Page *page, uint16_t slot, const uint8_t **out_data, uint16_t *
 /* Marks a slot as deleted. Trailing deleted slots are released. */
 int sp_delete(Page *page, uint16_t slot);
 
+/* Replaces the record in `slot` and keeps its slot number, compacting the
+ * page if needed. Returns NOSQLITE_ERR_NO_SPACE, leaving the page untouched,
+ * when the new record does not fit. `data` must not point into the page. */
+int sp_update(Page *page, uint16_t slot, const void *data, uint16_t len);
+
 /* Moves all live records to the end of the page, removing fragmentation. */
 void sp_compact(Page *page);
 

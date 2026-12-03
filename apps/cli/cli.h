@@ -3,26 +3,33 @@
 
 #include <stdio.h>
 
-#include "api/database.h"
-#include "core/document/document.h"
+#include "api/env.h"
 
 #define CLI_CONTINUE 0
 #define CLI_QUIT 1
 
+/*
+ * Interactive shell. It works on a data directory (one .nosqlite file per
+ * database) with a current database selected by `use`, like the mongo shell.
+ * Opening a single file (`nosqlite path/loja.nosqlite`) uses its directory
+ * as the data directory and selects that database.
+ */
 typedef struct Cli {
-    Database *db; /* NULL until `open` succeeds */
+    Env *env;          /* NULL until a directory or file is opened */
+    char db_name[64];  /* current database */
 } Cli;
 
 void cli_init(Cli *cli);
 void cli_close(Cli *cli);
 
+/* Opens a data directory (created when missing). */
+int cli_open_dir(Cli *cli, const char *dir, FILE *err);
+/* Opens one database file right away (taking its lock). The name must end
+ * with .nosqlite. */
+int cli_open_file(Cli *cli, const char *path, FILE *err);
+
 /* Runs one command line. Results go to `out`, problems to `err`.
  * Returns CLI_QUIT when the user asked to exit, CLI_CONTINUE otherwise. */
 int cli_execute(Cli *cli, const char *line, FILE *out, FILE *err);
-
-/* Adds key=value (type inferred from the text) to a document builder:
- *   null | true | false | "quoted string" | <uuid> | 42 | 3000000000 | 1.5 | text
- * Returns NOSQLITE_OK or an error code. */
-int cli_add_field(DocBuilder *b, const char *key, const char *text);
 
 #endif /* NOSQLITE_CLI_H */

@@ -33,7 +33,7 @@ static int header_decode(const Page *page, FileHeader *fh) {
         return NOSQLITE_ERR_FILE_CORRUPTED;
     }
     if (get_u32(page->bytes + OFF_VERSION) != NOSQLITE_FORMAT_VERSION) {
-        return NOSQLITE_ERR_FILE_CORRUPTED;
+        return NOSQLITE_ERR_UNSUPPORTED_VERSION;
     }
     fh->page_count = get_u32(page->bytes + OFF_PAGE_COUNT);
     fh->free_list_head = get_u32(page->bytes + OFF_FREE_HEAD);

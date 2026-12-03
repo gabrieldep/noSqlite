@@ -165,6 +165,43 @@ int sp_get(const Page *page, uint16_t slot, const uint8_t **out_data, uint16_t *
     return NOSQLITE_OK;
 }
 
+int sp_update(Page *page, uint16_t slot, const void *data, uint16_t len) {
+    if (page == NULL || (data == NULL && len > 0)) {
+        return NOSQLITE_ERR_INVALID_ARGUMENT;
+    }
+    if (!sp_validate(page)) {
+        return NOSQLITE_ERR_FILE_CORRUPTED;
+    }
+    PageHeader *h = page_get_header(page);
+    if (slot >= h->slot_count || slot_at(page, slot)->offset == 0) {
+        return NOSQLITE_ERR_NOT_FOUND;
+    }
+    PageSlot *s = slot_at(page, slot);
+    if (len <= s->size) {
+        /* Shrinking: overwrite in place; the tail is reclaimed by compaction. */
+        if (len > 0) {
+            memcpy(page->bytes + s->offset, data, len);
+        }
+        s->size = len;
+        return NOSQLITE_OK;
+    }
+    /* Growing: the old copy's bytes count as free space. */
+    if ((size_t)sp_total_free_space(page) + s->size < len) {
+        return NOSQLITE_ERR_NO_SPACE;
+    }
+    if (sp_free_space(page) < len) {
+        s->offset = 0; /* drop the old copy so compaction reclaims it */
+        s->size = 0;
+        sp_compact(page);
+    }
+    uint16_t offset = (uint16_t)(h->free_space_end - len);
+    memcpy(page->bytes + offset, data, len);
+    h->free_space_end = offset;
+    s->offset = offset;
+    s->size = len;
+    return NOSQLITE_OK;
+}
+
 int sp_delete(Page *page, uint16_t slot) {
     if (page == NULL) {
         return NOSQLITE_ERR_INVALID_ARGUMENT;

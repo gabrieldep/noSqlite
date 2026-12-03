@@ -1,34 +1,41 @@
 #include "page_manager.h"
+
 #include <stdlib.h>
-#include <stdio.h>
+#include <string.h>
+
 #include "../../errors/storage_error.h"
+#include "../../platform/platform.h"
 
 struct PageManager {
-    FILE *file;
+    PlatFile *file;
 };
 
-PageManager *page_manager_create(const char *filepath) {
+int page_manager_open(const char *filepath, PageManager **out) {
+    if (filepath == NULL || out == NULL) {
+        return NOSQLITE_ERR_INVALID_ARGUMENT;
+    }
+    *out = NULL;
     PageManager *pm = calloc(1, sizeof(PageManager));
     if (pm == NULL) {
-        return NULL;
+        return NOSQLITE_ERR_OUT_OF_MEMORY;
     }
-    pm->file = fopen(filepath, "r+b");
+    int rc = plat_file_open(filepath, &pm->file);
+    if (rc != NOSQLITE_OK) {
+        free(pm);
+        return rc;
+    }
+    *out = pm;
+    return NOSQLITE_OK;
+}
 
-    if (pm->file == NULL) {
-        pm->file = fopen(filepath, "w+b");
-        if (pm->file == NULL) {
-            free(pm);
-            return NULL;
-        }
-    }
-    return pm;
+PageManager *page_manager_create(const char *filepath) {
+    PageManager *pm = NULL;
+    return page_manager_open(filepath, &pm) == NOSQLITE_OK ? pm : NULL;
 }
 
 void page_manager_destroy(PageManager *pm) {
     if (pm != NULL) {
-        if (pm->file != NULL) {
-            fclose(pm->file);
-        }
+        plat_file_close(pm->file);
         free(pm);
     }
 }
@@ -37,17 +44,14 @@ int page_manager_read(PageManager *pm, uint32_t page_id, Page *out_page) {
     if (pm == NULL || pm->file == NULL || out_page == NULL) {
         return NOSQLITE_ERR_DISK_READ_FAILURE;
     }
-
-    long offset = (long)page_id * NOSQLITE_PAGE_SIZE;
-    if (fseek(pm->file, offset, SEEK_SET) != 0) {
+    size_t n = 0;
+    int rc = plat_file_read_at(pm->file, page_manager_offset(page_id), out_page->bytes,
+                               NOSQLITE_PAGE_SIZE, &n);
+    if (rc != NOSQLITE_OK) {
         return NOSQLITE_ERR_DISK_READ_FAILURE;
     }
-
-    size_t bytes_read = fread(out_page->bytes, 1, NOSQLITE_PAGE_SIZE, pm->file);
-    if (bytes_read < NOSQLITE_PAGE_SIZE) {
-        for (size_t i = bytes_read; i < NOSQLITE_PAGE_SIZE; i++) {
-            out_page->bytes[i] = 0;
-        }
+    if (n < NOSQLITE_PAGE_SIZE) {
+        memset(out_page->bytes + n, 0, NOSQLITE_PAGE_SIZE - n);
         return NOSQLITE_ERR_PAGE_NOT_FOUND;
     }
     return NOSQLITE_OK;
@@ -57,20 +61,14 @@ int page_manager_write(PageManager *pm, uint32_t page_id, const Page *in_page) {
     if (pm == NULL || pm->file == NULL || in_page == NULL) {
         return NOSQLITE_ERR_DISK_WRITE_FAILURE;
     }
+    int rc = plat_file_write_at(pm->file, page_manager_offset(page_id), in_page->bytes,
+                                NOSQLITE_PAGE_SIZE);
+    return rc == NOSQLITE_OK ? NOSQLITE_OK : NOSQLITE_ERR_DISK_WRITE_FAILURE;
+}
 
-    long offset = (long)page_id * NOSQLITE_PAGE_SIZE;
-    if (fseek(pm->file, offset, SEEK_SET) != 0) {
-        return NOSQLITE_ERR_DISK_WRITE_FAILURE;
+int page_manager_sync(PageManager *pm) {
+    if (pm == NULL || pm->file == NULL) {
+        return NOSQLITE_ERR_INVALID_ARGUMENT;
     }
-
-    size_t bytes_written = fwrite(in_page->bytes, 1, NOSQLITE_PAGE_SIZE, pm->file);
-
-    if (bytes_written != NOSQLITE_PAGE_SIZE) {
-        return NOSQLITE_ERR_DISK_WRITE_FAILURE;
-    }
-
-    if (fflush(pm->file) != 0) {
-        return NOSQLITE_ERR_DISK_WRITE_FAILURE;
-    }
-    return NOSQLITE_OK;
+    return plat_file_sync(pm->file);
 }

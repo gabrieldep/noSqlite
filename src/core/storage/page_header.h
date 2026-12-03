@@ -7,7 +7,8 @@ typedef enum PageType {
     PAGE_TYPE_FREE = 0,    /* deallocated page, linked in the free list */
     PAGE_TYPE_FILE_HEADER, /* page 0 only */
     PAGE_TYPE_CATALOG,     /* collection catalog (slotted) */
-    PAGE_TYPE_DATA         /* collection documents (slotted) */
+    PAGE_TYPE_DATA,        /* collection documents (slotted) */
+    PAGE_TYPE_OVERFLOW     /* continuation of a record larger than a page */
 } PageType;
 
 #pragma pack(push, 1)

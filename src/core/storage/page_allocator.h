@@ -19,7 +19,10 @@
  */
 
 #define NOSQLITE_MAGIC "NOSQLITE"
-#define NOSQLITE_FORMAT_VERSION 1u
+/* Version 2: BSON documents, 1-byte record headers, overflow pages and a
+ * catalog made of BSON records. Version 1 files are refused with
+ * NOSQLITE_ERR_UNSUPPORTED_VERSION. */
+#define NOSQLITE_FORMAT_VERSION 2u
 
 /* Initializes page 0 on an empty file, or validates it on an existing one. */
 int page_allocator_init(BufferPool *pool);

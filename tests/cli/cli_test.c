@@ -7,8 +7,9 @@
 
 #include "cli.h"
 #include "errors/storage_error.h"
+#include "platform/platform.h"
 
-static const char *TEST_DB = "test_cli.db";
+static const char *DATA_DIR = "test_cli_data";
 
 typedef struct Run {
     char *out;
@@ -17,7 +18,6 @@ typedef struct Run {
     size_t err_len;
 } Run;
 
-/* Executes one line and captures stdout/stderr. */
 static int run(Cli *cli, const char *line, Run *r)
 {
     FILE *out = open_memstream(&r->out, &r->out_len);
@@ -36,32 +36,47 @@ static void release(Run *r)
     free(r->err);
 }
 
-static void ok(Cli *cli, const char *line, Run *r)
+/* Runs a line that must succeed and returns its output (caller frees). */
+static char *ok(Cli *cli, const char *line)
 {
-    run(cli, line, r);
-    cr_assert_eq(r->err_len, 0, "'%s' failed: %s", line, r->err);
+    Run r;
+    run(cli, line, &r);
+    cr_assert_eq(r.err_len, 0, "'%s' failed: %s", line, r.err);
+    free(r.err);
+    return r.out;
 }
 
-static void extract_uuid(const char *text, char out[UUID_STRING_SIZE])
+/* Runs a line that must fail with a message containing `fragment`. */
+static void fails(Cli *cli, const char *line, const char *fragment)
 {
-    const char *p = strstr(text, "inserted ");
-    cr_assert_not_null(p);
-    memcpy(out, p + 9, 36);
-    out[36] = '\0';
+    Run r;
+    run(cli, line, &r);
+    cr_assert_not_null(strstr(r.err, fragment), "'%s': expected '%s' in: %s", line, fragment, r.err);
+    release(&r);
+}
+
+static int remove_entry(const char *name, void *ctx)
+{
+    char path[512];
+    snprintf(path, sizeof(path), "%s/%s", (const char *)ctx, name);
+    remove(path);
+    return 0;
+}
+
+static void clean_dir(void)
+{
+    plat_list_dir(DATA_DIR, remove_entry, (void *)DATA_DIR);
+    remove(DATA_DIR);
 }
 
 static void open_fresh(Cli *cli)
 {
-    remove(TEST_DB);
+    clean_dir();
     cli_init(cli);
-    char line[128];
-    snprintf(line, sizeof(line), "open %s", TEST_DB);
-    Run r;
-    ok(cli, line, &r);
-    release(&r);
+    cr_assert_eq(cli_open_dir(cli, DATA_DIR, stderr), NOSQLITE_OK);
 }
 
-Test(cli, quit_and_exit_stop_the_shell)
+Test(cli, quit_exit_help_and_comments)
 {
     Cli cli;
     cli_init(&cli);
@@ -71,15 +86,8 @@ Test(cli, quit_and_exit_stop_the_shell)
     cr_assert_eq(run(&cli, "  exit  ", &r), CLI_QUIT);
     release(&r);
     cr_assert_eq(run(&cli, "help", &r), CLI_CONTINUE);
-    cr_assert_not_null(strstr(r.out, "insert"));
+    cr_assert_not_null(strstr(r.out, "insert <coll> <json>"));
     release(&r);
-}
-
-Test(cli, blank_lines_and_comments_are_ignored)
-{
-    Cli cli;
-    cli_init(&cli);
-    Run r;
     cr_assert_eq(run(&cli, "", &r), CLI_CONTINUE);
     cr_assert_eq(r.out_len + r.err_len, 0);
     release(&r);
@@ -88,166 +96,209 @@ Test(cli, blank_lines_and_comments_are_ignored)
     release(&r);
 }
 
-Test(cli, commands_need_an_open_database)
-{
-    Cli cli;
-    cli_init(&cli);
-    Run r;
-    run(&cli, "create users", &r);
-    cr_assert_not_null(strstr(r.err, "no database open"));
-    release(&r);
-    run(&cli, "bogus", &r);
-    cr_assert_not_null(strstr(r.err, "unknown command"));
-    release(&r);
-}
-
-Test(cli, insert_get_list_count_delete_flow)
+Test(cli, insert_and_get_documents_with_arrays_and_subdocuments)
 {
     Cli cli;
     open_fresh(&cli);
-    Run r;
+    free(ok(&cli, "use loja"));
+    char *out = ok(&cli, "insert users {\"_id\": 1, \"nome\": \"ana\", \"tags\": [\"a\", \"b\"], "
+                         "\"dono\": {\"nome\": \"bia\", \"idade\": 40}}");
+    cr_assert_str_eq(out, "inserted 1\n");
+    free(out);
+    out = ok(&cli, "insert users {\"nome\": \"bob\"}");
+    cr_assert_not_null(strstr(out, "inserted { \"$oid\": \""), "%s", out);
+    free(out);
+    out = ok(&cli, "insert users [{\"_id\": 2}, {\"_id\": 3}]");
+    cr_assert_str_eq(out, "inserted 2\ninserted 3\n");
+    free(out);
 
-    ok(&cli, "create users", &r);
-    release(&r);
-    run(&cli, "create users", &r);
-    cr_assert_not_null(strstr(r.err, "already exists"));
-    release(&r);
-
-    ok(&cli, "insert users name=ana age=30 score=1.5 admin=true nick=null note=\"hello world\"", &r);
-    char id[UUID_STRING_SIZE];
-    extract_uuid(r.out, id);
-    release(&r);
-
-    char line[128];
-    snprintf(line, sizeof(line), "get users %s", id);
-    ok(&cli, line, &r);
-    cr_assert_not_null(strstr(r.out, "\"name\": \"ana\""));
-    cr_assert_not_null(strstr(r.out, "\"age\": 30"));
-    cr_assert_not_null(strstr(r.out, "\"score\": 1.5"));
-    cr_assert_not_null(strstr(r.out, "\"admin\": true"));
-    cr_assert_not_null(strstr(r.out, "\"nick\": null"));
-    cr_assert_not_null(strstr(r.out, "\"note\": \"hello world\""));
-    release(&r);
-
-    ok(&cli, "count users", &r);
-    cr_assert_str_eq(r.out, "1\n");
-    release(&r);
-    ok(&cli, "list users", &r);
-    cr_assert_not_null(strstr(r.out, id));
-    release(&r);
-    ok(&cli, "collections", &r);
-    cr_assert_str_eq(r.out, "users (1)\n");
-    release(&r);
-
-    snprintf(line, sizeof(line), "delete users %s", id);
-    ok(&cli, line, &r);
-    release(&r);
-    snprintf(line, sizeof(line), "get users %s", id);
-    run(&cli, line, &r);
-    cr_assert_not_null(strstr(r.err, "not found"));
-    release(&r);
-
+    out = ok(&cli, "get users 1");
+    cr_assert_str_eq(out, "{ \"_id\": 1, \"nome\": \"ana\", \"tags\": [\"a\", \"b\"], "
+                          "\"dono\": { \"nome\": \"bia\", \"idade\": 40 } }\n");
+    free(out);
+    out = ok(&cli, "count users");
+    cr_assert_str_eq(out, "4\n");
+    free(out);
+    fails(&cli, "insert users {\"_id\": 1}", "E11000 duplicate key");
     cli_close(&cli);
-    remove(TEST_DB);
+
+    /* Everything is still there after reopening. */
+    cli_init(&cli);
+    cr_assert_eq(cli_open_dir(&cli, DATA_DIR, stderr), NOSQLITE_OK);
+    free(ok(&cli, "use loja"));
+    out = ok(&cli, "get users 1");
+    cr_assert_not_null(strstr(out, "\"tags\": [\"a\", \"b\"]"));
+    free(out);
+    out = ok(&cli, "list users");
+    cr_assert_not_null(strstr(out, "\"_id\": 3"));
+    free(out);
+    free(ok(&cli, "remove users 1"));
+    fails(&cli, "get users 1", "not found");
+    cli_close(&cli);
+    clean_dir();
 }
 
-Test(cli, data_survives_reopening_the_database)
+Test(cli, databases_and_collections)
 {
     Cli cli;
     open_fresh(&cli);
-    Run r;
-    ok(&cli, "create notes", &r);
-    release(&r);
-    ok(&cli, "insert notes title=\"first note\"", &r);
-    char id[UUID_STRING_SIZE];
-    extract_uuid(r.out, id);
-    release(&r);
-    cli_close(&cli);
+    char *out = ok(&cli, "db");
+    cr_assert_str_eq(out, "test\n");
+    free(out);
+    free(ok(&cli, "use loja"));
+    free(ok(&cli, "create produtos"));
+    free(ok(&cli, "insert vendas {\"total\": 10}"));
+    free(ok(&cli, "use rh"));
+    free(ok(&cli, "insert pessoas {\"nome\": \"ana\"}"));
 
-    cli_init(&cli);
-    ok(&cli, "open test_cli.db", &r);
-    cr_assert_not_null(strstr(r.out, "1 collection(s)"));
-    release(&r);
-    char line[128];
-    snprintf(line, sizeof(line), "get notes %s", id);
-    ok(&cli, line, &r);
-    cr_assert_not_null(strstr(r.out, "first note"));
-    release(&r);
+    out = ok(&cli, "show dbs");
+    cr_assert_not_null(strstr(out, "loja"));
+    cr_assert_not_null(strstr(out, "rh"));
+    free(out);
+    free(ok(&cli, "use loja"));
+    out = ok(&cli, "show collections");
+    cr_assert_str_eq(out, "produtos (0)\nvendas (1)\n");
+    free(out);
+    free(ok(&cli, "drop produtos"));
+    out = ok(&cli, "show collections");
+    cr_assert_str_eq(out, "vendas (1)\n");
+    free(out);
+    fails(&cli, "drop produtos", "ns not found");
+
+    free(ok(&cli, "dropdb rh"));
+    out = ok(&cli, "show dbs");
+    cr_assert_null(strstr(out, "rh"));
+    free(out);
+    fails(&cli, "dropdb rh", "not found");
     cli_close(&cli);
-    remove(TEST_DB);
+    clean_dir();
 }
 
 Test(cli, usage_and_argument_errors)
 {
     Cli cli;
     open_fresh(&cli);
-    Run r;
-    ok(&cli, "create c", &r);
-    release(&r);
-
-    run(&cli, "insert", &r);
-    cr_assert_not_null(strstr(r.err, "usage"));
-    release(&r);
-    run(&cli, "insert missing a=1", &r);
-    cr_assert_not_null(strstr(r.err, "not found"));
-    release(&r);
-    run(&cli, "insert c noequals", &r);
-    cr_assert_not_null(strstr(r.err, "key=value"));
-    release(&r);
-    run(&cli, "insert c a=\"unterminated", &r);
-    cr_assert_not_null(strstr(r.err, "unbalanced"));
-    release(&r);
-    run(&cli, "get c not-a-uuid", &r);
-    cr_assert_not_null(strstr(r.err, "not a valid uuid"));
-    release(&r);
-    run(&cli, "insert c _id=\"text\"", &r);
-    cr_assert_not_null(strstr(r.err, "invalid document"));
-    release(&r);
-    run(&cli, "open", &r);
-    cr_assert_not_null(strstr(r.err, "usage"));
-    release(&r);
-
+    fails(&cli, "bogus", "unknown command");
+    fails(&cli, "insert", "usage: insert <coll> <json>");
+    fails(&cli, "insert c {\"a\": }", "invalid JSON at line 1, column 7");
+    fails(&cli, "insert c {\"a\": 1", "unbalanced");
+    fails(&cli, "insert c {\"a\":1}x", "expected a space");
+    fails(&cli, "use a/b", "Invalid database name");
+    fails(&cli, "use ..", "Invalid database name");
+    fails(&cli, "use CON", "reserved device name");
+    fails(&cli, "get missing 1", "does not exist yet");
+    free(ok(&cli, "create c"));
+    fails(&cli, "get nope 1", "collection 'nope' not found");
+    fails(&cli, "insert c {\"_id\": [1]}", "cannot be of type array");
+    fails(&cli, "create $bad", "Invalid collection name");
+    fails(&cli, "show stuff", "show what?");
     cli_close(&cli);
-    remove(TEST_DB);
+    clean_dir();
 }
 
-Test(cli, add_field_infers_types)
+Test(cli, query_commands)
 {
-    DocBuilder b;
-    doc_builder_init(&b);
-    cr_assert_eq(cli_add_field(&b, "a", "42"), NOSQLITE_OK);
-    cr_assert_eq(cli_add_field(&b, "b", "-7"), NOSQLITE_OK);
-    cr_assert_eq(cli_add_field(&b, "c", "3000000000"), NOSQLITE_OK);
-    cr_assert_eq(cli_add_field(&b, "d", "2.5"), NOSQLITE_OK);
-    cr_assert_eq(cli_add_field(&b, "e", "1e3"), NOSQLITE_OK);
-    cr_assert_eq(cli_add_field(&b, "f", "\"123\""), NOSQLITE_OK);
-    cr_assert_eq(cli_add_field(&b, "g", "inf"), NOSQLITE_OK);
-    cr_assert_eq(cli_add_field(&b, "h", "12abc"), NOSQLITE_OK);
-    cr_assert_eq(cli_add_field(&b, "i", "true"), NOSQLITE_OK);
-    cr_assert_eq(cli_add_field(&b, "j", "123e4567-e89b-42d3-a456-426614174000"), NOSQLITE_OK);
-    cr_assert_eq(cli_add_field(&b, "k", ""), NOSQLITE_OK);
-    uint8_t *doc;
-    size_t len;
-    cr_assert_eq(doc_builder_finish(&b, &doc, &len), NOSQLITE_OK);
-    doc_builder_free(&b);
+    Cli cli;
+    open_fresh(&cli);
+    free(ok(&cli, "use loja"));
+    free(ok(&cli, "insert users [{\"_id\": 1, \"nome\": \"ana\", \"idade\": 30}, {\"_id\": 2, \"nome\": \"bob\", "
+                  "\"idade\": 22}, {\"_id\": 3, \"nome\": \"andre\", \"idade\": 41}]"));
 
-    struct {
-        const char *key;
-        DocType type;
-    } expected[] = {
-        {"a", DOC_INT32},  {"b", DOC_INT32},  {"c", DOC_INT64},  {"d", DOC_DOUBLE},
-        {"e", DOC_DOUBLE}, {"f", DOC_STRING}, {"g", DOC_STRING}, {"h", DOC_STRING},
-        {"i", DOC_BOOL},   {"j", DOC_UUID},   {"k", DOC_STRING},
-    };
-    for (size_t i = 0; i < sizeof(expected) / sizeof(expected[0]); i++) {
-        DocValue v;
-        cr_assert_eq(doc_get(doc, len, expected[i].key, &v), NOSQLITE_OK);
-        cr_assert_eq(v.type, expected[i].type, "key %s", expected[i].key);
-    }
-    DocValue v;
-    doc_get(doc, len, "c", &v);
-    cr_assert_eq(v.as.i64, 3000000000LL);
-    doc_get(doc, len, "f", &v);
-    cr_assert_str_eq(v.as.str.data, "123");
-    free(doc);
+    /* Task 7 demo */
+    char *out = ok(&cli, "find users {\"idade\": {\"$gt\": 25}}");
+    cr_assert_str_eq(out, "{ \"_id\": 1, \"nome\": \"ana\", \"idade\": 30 }\n"
+                          "{ \"_id\": 3, \"nome\": \"andre\", \"idade\": 41 }\n");
+    free(out);
+    /* Task 8 demo */
+    out = ok(&cli, "find users {} sort {\"idade\": -1} project {\"nome\": 1}");
+    cr_assert_str_eq(out, "{ \"_id\": 3, \"nome\": \"andre\" }\n{ \"_id\": 1, \"nome\": \"ana\" }\n"
+                          "{ \"_id\": 2, \"nome\": \"bob\" }\n");
+    free(out);
+    out = ok(&cli, "find users sort {\"nome\": 1} skip 1 limit 1");
+    cr_assert_str_eq(out, "{ \"_id\": 3, \"nome\": \"andre\", \"idade\": 41 }\n");
+    free(out);
+    /* Task 12 demo */
+    out = ok(&cli, "find users {\"nome\": {\"$regex\": \"^an\"}} project {\"_id\": 1}");
+    cr_assert_str_eq(out, "{ \"_id\": 1 }\n{ \"_id\": 3 }\n");
+    free(out);
+    /* Task 9 demo */
+    out = ok(&cli, "update users {\"nome\": \"ana\"} {\"$inc\": {\"idade\": 1}}");
+    cr_assert_str_eq(out, "matched 1, modified 1\n");
+    free(out);
+    out = ok(&cli, "find users {\"nome\": \"ana\"}");
+    cr_assert_str_eq(out, "{ \"_id\": 1, \"nome\": \"ana\", \"idade\": 31 }\n");
+    free(out);
+    out = ok(&cli, "update users {\"_id\": 9} {\"$set\": {\"nome\": \"zoe\"}} upsert");
+    cr_assert_str_eq(out, "matched 0, modified 0, upserted 9\n");
+    free(out);
+    out = ok(&cli, "count users {\"idade\": {\"$exists\": true}}");
+    cr_assert_str_eq(out, "3\n");
+    free(out);
+    out = ok(&cli, "distinct users nome {\"idade\": {\"$lt\": 40}}");
+    cr_assert_str_eq(out, "[\"ana\", \"bob\"]\n");
+    free(out);
+    out = ok(&cli, "delete users {\"_id\": 9}");
+    cr_assert_str_eq(out, "deleted 1\n");
+    free(out);
+
+    /* Task 10: an index changes how many documents are examined */
+    out = ok(&cli, "find users {\"nome\": \"bob\"} explain");
+    cr_assert_not_null(strstr(out, "3 documents examined"), "%s", out);
+    cr_assert_not_null(strstr(out, "collection scan"), "%s", out);
+    free(out);
+    out = ok(&cli, "createIndex users {\"nome\": 1} unique");
+    cr_assert_str_eq(out, "created index nome_1\n");
+    free(out);
+    out = ok(&cli, "find users {\"nome\": \"bob\"} explain");
+    cr_assert_not_null(strstr(out, "1 documents examined, 1 keys examined, nome_1"), "%s", out);
+    free(out);
+    fails(&cli, "insert users {\"nome\": \"bob\"}", "E11000 duplicate key error collection: loja.users index: nome_1");
+    out = ok(&cli, "indexes users");
+    cr_assert_str_eq(out, "_id_ { \"_id\": 1 } unique\nnome_1 { \"nome\": 1 } unique\n");
+    free(out);
+    free(ok(&cli, "dropIndex users nome_1"));
+
+    /* Task 11 demo: sales grouped by category */
+    free(ok(&cli, "insert vendas [{\"cat\": \"livro\", \"total\": 10}, {\"cat\": \"jogo\", \"total\": 40}, "
+                  "{\"cat\": \"livro\", \"total\": 15}]"));
+    out = ok(&cli, "aggregate vendas [{\"$group\": {\"_id\": \"$cat\", \"total\": {\"$sum\": \"$total\"}}}, "
+                   "{\"$sort\": {\"total\": -1}}]");
+    cr_assert_str_eq(out, "{ \"_id\": \"jogo\", \"total\": 40 }\n{ \"_id\": \"livro\", \"total\": 25 }\n");
+    free(out);
+    fails(&cli, "aggregate vendas {\"$match\": {}}", "must be a JSON array");
+    fails(&cli, "find users {\"a\": {\"$foo\": 1}}", "unknown operator: $foo");
+    fails(&cli, "find users bogus 1", "unknown find option");
+    cli_close(&cli);
+    clean_dir();
+}
+
+Test(cli, single_file_mode_locks_the_database)
+{
+    clean_dir();
+    plat_mkdir(DATA_DIR);
+    Cli a, b;
+    cli_init(&a);
+    cli_init(&b);
+    cr_assert_eq(cli_open_file(&a, "test_cli_data/loja.nosqlite", stderr), NOSQLITE_OK);
+    char *out = ok(&a, "db");
+    cr_assert_str_eq(out, "loja\n");
+    free(out);
+
+    char *errtext = NULL;
+    size_t errlen = 0;
+    FILE *err = open_memstream(&errtext, &errlen);
+    cr_assert_eq(cli_open_file(&b, "test_cli_data/loja.nosqlite", err), NOSQLITE_ERR_LOCKED);
+    fclose(err);
+    /* the whole data directory is locked, not only the file */
+    cr_assert_not_null(strstr(errtext, "is in use by another process"), "%s", errtext);
+    free(errtext);
+
+    err = open_memstream(&errtext, &errlen);
+    cr_assert_eq(cli_open_file(&b, "test_cli_data/loja.db", err), NOSQLITE_ERR_INVALID_ARGUMENT);
+    fclose(err);
+    cr_assert_not_null(strstr(errtext, "must end with .nosqlite"));
+    free(errtext);
+    cli_close(&a);
+    cli_close(&b);
+    clean_dir();
 }
